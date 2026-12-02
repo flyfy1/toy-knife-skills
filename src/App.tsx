@@ -1,6 +1,6 @@
 // Knife Skills / 刀工 (chop.integ.life): a cucumber, a board and a cleaver. Slide to move the knife, tap to chop.
 import { useEffect, useRef, useState } from 'react'
-import { MoreMenu } from './components/MoreMenu'
+import { MoreMenu, pillClass } from './components/MoreMenu'
 import { Hint } from './components/Hint'
 import { applyMeta, t, tx } from './i18n'
 import { startAnalytics, track } from './analytics'
@@ -11,8 +11,6 @@ const Q = new URLSearchParams(location.search)
 const SHOT = Q.get('shot')
 const OG = SHOT === 'og'
 
-/** the light pill (chop is a light toy: ink on cream) */
-const PILL = 'rounded-full bg-[#FFFDF6]/90 px-3.5 py-1.5 text-[15px] font-semibold text-[#2E2418] shadow-[0_4px_14px_rgba(46,36,24,.18)]'
 
 type Line = { text: string; id: number; ms: number }
 
@@ -79,7 +77,7 @@ export default function App() {
       {card && <img src={card} alt="" className="fixed inset-0 z-30 m-auto max-h-full max-w-full bg-[#2A2420] object-contain" />}
       {!OG && (
         <div className="pointer-events-none fixed inset-x-0 top-3 z-10 flex justify-center select-none">
-          <span className={`${PILL} tabular-nums`}>{t('chop_count', { v: cnt.veg, n: cnt.n })}</span>
+          <span className={`${pillClass('chop')} tabular-nums`}>{t('chop_count', { v: cnt.veg, n: cnt.n })}</span>
         </div>
       )}
       {ui && line && (
