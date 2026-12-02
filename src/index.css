@@ -52,3 +52,8 @@ body.about-open #about {
   width: 2.5rem; height: 2.5rem; border-radius: 9999px;
   background: rgba(255,255,255,0.12); color: #fff; font-size: 1rem; cursor: pointer;
 }
+
+/* a line (the chef, the fridge, the garlic, the onion): fades in, stays, fades out over its own duration */
+@keyframes chop-fade { 0% { opacity: 0; transform: translateY(4px); } 8% { opacity: 1; transform: translateY(0); } 86% { opacity: 1; } 100% { opacity: 0; } }
+.chop-line { animation: chop-fade 3400ms ease-out forwards; }
+@media (prefers-reduced-motion: reduce) { .chop-line { animation-name: none; } }

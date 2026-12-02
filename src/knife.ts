@@ -202,6 +202,8 @@ export interface KnifeDraw {
   juice: RGB
   /** how close the edge is to the vegetable, 0..1, for the reflection */
   near: number
+  /** depth of the cut line (mm, away from the viewer); 0 at the vegetable, more for the garlic smack */
+  z?: number
 }
 
 interface Frame {
@@ -223,7 +225,7 @@ export function frame(k: KnifeDraw): Frame {
   const h: V3 = [side[0] * Math.sin(roll), Math.cos(roll), side[2] * Math.sin(roll)]
   let n: V3 = [d[1] * h[2] - d[2] * h[1], d[2] * h[0] - d[0] * h[2], d[0] * h[1] - d[1] * h[0]]
   if (dot(n, VIEW) < 0) n = [-n[0], -n[1], -n[2]]
-  return { o: [k.x, k.e, 0], d, h, n }
+  return { o: [k.x, k.e, k.z ?? 0], d, h, n }
 }
 
 const at = (f: Frame, s: number, hh: number, nn = 0): V3 => [

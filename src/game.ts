@@ -5,7 +5,11 @@ import { BOARD, CY, DESIGN_H, DESIGN_W, type Sprite, type V3, YB, clamp, makeCan
 import { type KnifeDraw, bakeBlade, drawBlade, drawHandle, drawKnifeShadow, leftmostX } from './knife'
 import { drawFace, drawSlab, sectionEnds, shadowScale, type SlabGeo } from './slab'
 import { type VegDef, type VegId, bakeBody, carrot, cucumber } from './veg'
-import { setupCanvas, runLoop } from './engine/juice'
+import { haptic, setupCanvas, runLoop } from './engine/juice'
+import { P, SZ } from './geom'
+import { sound } from './sound'
+import { act, track } from './analytics'
+import { landing, live, offer, peakEvery } from './share'
 
 const Q = new URLSearchParams(location.search)
 const SHOT = Q.get('shot')
@@ -75,6 +79,48 @@ interface Piece {
 export interface GameHooks {
   onCount(veg: number, slices: number): void
   onReady(): void
+  /** the first chop of the visit (the hint goes) */
+  onFirst?(): void
+  /** a line to show (a strings.ts key and its values), for `ms` */
+  onLine?(key: string, vars: Record<string, string | number>, ms: number): void
+}
+
+/** chop's vegetables, numbered 1–4 as on the card and in ?d= (cards.ts CHOP_VEG) */
+const VEG_NO: Record<VegId, number> = { cucumber: 1, carrot: 2, scallion: 3, onion: 4 }
+const VEG_OF = ['cucumber', 'carrot', 'scallion', 'onion'] as const
+
+/** A recipient's challenge (?d=<veg 1–4><3 digits>), parsed here so the main bundle need not load cards.ts. */
+export function rivalOf(): { veg: number; n: number } | null {
+  if (!landing.recipient) return null
+  const m = /^([1-4])(\d{3})$/.exec(new URLSearchParams(location.search).get('d') || '')
+  return m ? { veg: Number(m[1]), n: Number(m[2]) } : null
+}
+
+/** The chef's grade 1–5 from the slice thicknesses (spec 5.1). */
+export function gradeOf(ts: number[]): { m: number; cv: number; g: number } {
+  const n = ts.length
+  const m = n ? ts.reduce((a, b) => a + b, 0) / n : 0
+  const sd = n ? Math.sqrt(ts.reduce((a, b) => a + (b - m) * (b - m), 0) / n) : 0
+  const cv = m ? sd / m : 0
+  const g = n <= 3 || m > 15 ? 1 : m > 7 ? 2 : m > 3 ? 3 : cv > 0.3 ? 4 : 5
+  return { m, cv, g }
+}
+
+const store = {
+  get(k: string) {
+    try {
+      return Number(localStorage.getItem(k)) || 0
+    } catch {
+      return 0
+    }
+  },
+  set(k: string, v: number) {
+    try {
+      localStorage.setItem(k, String(v))
+    } catch {
+      /* private mode */
+    }
+  },
 }
 
 export interface GameApi {
@@ -106,13 +152,45 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   const bakedShiftTAt = new Map<Piece, number>()
   const marks: { x: number; a: number; yaw: number }[] = []
   let jolt = 0
-  let lastT = 5
+  let joltAmp = 1.5
+  /** the last slice placed by hand (mm): what tapping in place repeats */
+  let handT = 5
   let lastChopX = NaN
   let lastChopAt = -1e9
   let more: Awaited<ReturnType<Loader>> | null = null
   let blur = 0 // onion, 0..1 (3 px)
   let restWalk = 34
   let tears: { x: number; y: number; v: number; r: number; trail: number }[] = []
+  // ---------- the session ----------
+  /** this vegetable's slice thicknesses (mm) */
+  let ts: number[] = []
+  /** vegetables finished this visit */
+  let done = 0
+  const rival = SHOT ? null : rivalOf()
+  /** the order: cucumber, carrot, scallion, onion, then shuffled with no repeats in a row (a challenge starts on its own) */
+  const queue: VegId[] = []
+  let lastVeg: VegId = 'cucumber'
+  /** 'cut' while chopping; then 'wait' (400 ms), 'sweep' (500 ms), 'roll' (the next one rolls in, 400 ms) */
+  let mode: 'cut' | 'wait' | 'sweep' | 'roll' = 'cut'
+  let modeAt = 0
+  let sweepX = 0
+  /** the next vegetable's offset while it rolls in (mm, negative: off to the left) */
+  let rollX = 0
+  /** the fresh face's water beads, 1 → 0 over 1 s */
+  let fresh = 0
+  // the carrot slice that rolls away: its number in this carrot, and the slice while it rolls
+  let rollAt = 0
+  let roller: { p: Piece; x: number; z: number; v: number; gone: boolean; at: number } | null = null
+  // garlic: squash 0..1, the smack's progress, cloves this visit
+  let garlic = 0
+  let smack: { t0: number; hit: boolean } | null = null
+  let cloves = 0
+  // onion: chops into it, when the tears started, when it was finished
+  let onionChops = 0
+  let tearsAt = 0
+  let onionDoneAt = 0
+  let first = true
+  let reanchor: () => void = () => {}
 
   const { stage, dispose: disposeCanvas } = setupCanvas(canvas, (s) => {
     view.w = s.w
@@ -171,7 +249,9 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     t0: 0,
     from: 0,
     flat: 0,
+    z: 0,
   }
+  let sweepFrom = 0
 
   function rebakeLayer() {
     bakeLayer = makeCanvas(LAYER.w * R, LAYER.h * R)
@@ -223,7 +303,11 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     const q = prevOf(p)
     p.shove = 0
     p.slideTo = p.pivot
-    if (!q) {
+    if (p.t > p.h0 * 0.9) {
+      // longer than it is tall: a piece like that does not tip over, it just stands where it was cut
+      p.target = 0
+      p.av = 0
+    } else if (!q) {
       p.target = 90 * DEG
     } else {
       const qc = corners(q, q.pivotT, q.target)
@@ -365,16 +449,53 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       p.state = 'stuck'
       p.av = 0
     }
-    pieces.push(p)
     count++
     chops++
-    lastT = t
+    ts.push(t)
+    if (rollAt && count >= rollAt && !p.thin && !p.chunk && p.state !== 'stuck' && !SHOT) {
+      // the carrot slice that does not fall over: it rolls off the right edge of the board and away
+      rollAt = 0
+      p.state = 'rest'
+      p.a = 0
+      roller = { p, x: 0, z: 0, v: 0, gone: false, at: 0 }
+    } else pieces.push(p)
     lastChopX = x
     marks.push({ x, a: 1, yaw: knifeYaw() })
     if (marks.length > 60) marks.shift()
     jolt = 1
+    joltAmp = 1.5
+    fresh = 1
     for (const q of pieces) if (q.state === 'rest') q.hop = 1
     hooks.onCount(vegNo, count)
+    if (SHOT) return
+    const now = performance.now()
+    sound.chop(veg.id, t)
+    haptic(8)
+    act('chop')
+    store.set('chop.n', store.get('chop.n') + 1)
+    if (first) {
+      first = false
+      hooks.onFirst?.()
+      // the scallion and the onion: a small chunk, fetched once the first vegetable is under the knife
+      if (!more) loadMore().then((m) => (more = m), () => {})
+    }
+    if (veg.id === 'onion' && ++onionChops === 6) {
+      // (if the last onion's blur is still clearing, it rises again from where it is)
+      tearsAt = now - blur * 4000
+      onionDoneAt = 0
+      track('tears')
+      hooks.onLine?.('chop_onion', {}, 3400)
+      if (!REDUCED) {
+        tears = [
+          { x: view.w * 0.24, y: view.h * 0.1, v: 16, r: Math.min(22, view.w * 0.055), trail: 0 },
+          { x: view.w * 0.77, y: view.h * 0.2, v: 11, r: Math.min(17, view.w * 0.044), trail: 0 },
+        ]
+      }
+    }
+    if (face - 1 < stubX()) {
+      mode = 'wait'
+      modeAt = now
+    }
   }
 
   // ---------- update ----------
@@ -404,6 +525,10 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
               p.bounced = true
               p.av = -0.25 * p.av
               land(p)
+              if (p.chunk && !SHOT) {
+                sound.chunk()
+                haptic(14)
+              }
             } else {
               p.av = 0
               p.state = p.chunk && p.slideTo > p.pivotT + 0.5 ? 'slide' : 'rest'
@@ -436,6 +561,28 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   function stepKnife(now: number) {
     const top = hoverE()
     const el = now - knife.t0
+    knife.z = 0
+    if (smack) {
+      stepSmack(now, top)
+      return
+    }
+    if (mode === 'sweep') {
+      // the blade turns flat and sweeps the row (and the stub) off to the right
+      const u = Math.min(1, (now - modeAt) / 500)
+      knife.flat = Math.min(1, u * 5)
+      knife.e = 4 * (1 - knife.flat) + 1
+      knife.x = sweepFrom + sweepX
+      return
+    }
+    if (mode === 'roll' || mode === 'wait') {
+      if (mode === 'roll') {
+        knife.flat = Math.max(0, 1 - (now - modeAt) / 300)
+        knife.x = veg.x1 - 14
+      }
+      knife.e += (top - knife.e) * 0.2
+      return
+    }
+    knife.flat = 0
     if (knife.phase === 'down') {
       const u = Math.min(1, el / T_DOWN)
       knife.e = knife.from * (1 - u * u)
@@ -458,16 +605,229 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     } else knife.e = top
   }
 
+  // ---------- the garlic smack ----------
+  /** the clove, on screen (design px) and in the world (on the board) */
+  const GX = BOARD.x1 - 30
+  const GY = BOARD.y0 + 28
+  const gz = (YB - GY) / SZ
+  const gx = GX - 0.28 * gz
+  let smackFrom = { x: 0, e: 0 }
+  function startSmack(now: number) {
+    smack = { t0: now, hit: false }
+    smackFrom = { x: knife.x, e: knife.e }
+    knife.phase = 'idle'
+  }
+  function stepSmack(now: number, top: number) {
+    const el = now - smack!.t0
+    // over to the clove and flat (220 ms), down hard (60 ms), stay (140 ms), back (300 ms)
+    const TX = gx + 45
+    const TZ = gz - 110
+    const ease = (u: number) => u * u * (3 - 2 * u)
+    if (el < 220) {
+      const u = ease(el / 220)
+      knife.x = smackFrom.x + (TX - smackFrom.x) * u
+      knife.z = TZ * u
+      knife.flat = u
+      knife.e = smackFrom.e + (40 - smackFrom.e) * u
+    } else if (el < 280) {
+      const u = (el - 220) / 60
+      knife.x = TX
+      knife.z = TZ
+      knife.flat = 1
+      knife.e = 40 - 34 * u * u
+    } else if (el < 420) {
+      knife.x = TX
+      knife.z = TZ
+      knife.flat = 1
+      knife.e = 6
+      if (!smack!.hit) {
+        smack!.hit = true
+        garlic = 1
+        jolt = 1
+        joltAmp = 3
+        if (!SHOT) {
+          cloves++
+          sound.garlic()
+          haptic(25)
+          act('garlic')
+          track('garlic', { n: cloves })
+          hooks.onLine?.('chop_garlic', {}, 3000)
+        }
+      }
+    } else if (el < 720) {
+      const u = ease((el - 420) / 300)
+      knife.x = TX + (smackFrom.x - TX) * u
+      knife.z = TZ * (1 - u)
+      knife.flat = 1 - u
+      knife.e = 6 + (top - 6) * u
+    } else {
+      knife.x = smackFrom.x
+      knife.z = 0
+      knife.flat = 0
+      knife.e = top
+      smack = null
+      reanchor()
+    }
+  }
+  /** Is this pointer (CSS px) on the clove? */
+  const onGarlic = (cx: number, cy: number) => {
+    const x = view.ox + GX * view.s
+    const y = view.oy + GY * view.s
+    return Math.hypot(cx - x, cy - y) < Math.max(24, 24 * view.s)
+  }
+
+  // ---------- the end of a vegetable ----------
+  /** The peak's picture: the board with the whole fanned row, cut from the canvas (it is the frame before the sweep). */
+  function snapshot() {
+    const d = view.dpr
+    const x0 = Math.max(0, view.ox - 4 * view.s)
+    const w = Math.min(view.w - x0, (DESIGN_W + 8) * view.s)
+    const y0 = view.oy + 180 * view.s
+    const h = 270 * view.s
+    const c = makeCanvas(Math.round(w * d), Math.round(h * d))
+    c.getContext('2d')!.drawImage(canvas, x0 * d, y0 * d, w * d, h * d, 0, 0, c.width, c.height)
+    return c
+  }
+  live.snap = snapshot
+
+  function finish(now: number) {
+    const { m, g } = gradeOf(ts)
+    const id = veg.id
+    done++
+    const data = { veg: VEG_NO[id], n: count, mean: Math.round(m * 10), grade: g }
+    track('veg_done', { veg: id, n: count, mean: Math.round(m), grade: g })
+    act('veg')
+    if (g > store.get('chop.best')) store.set('chop.best', g)
+    live.data = () => data
+    peakEvery('chop', done, { snap: snapshot(), data })
+    hooks.onLine?.(`chop_g${g}`, {}, 3800)
+    if (id === 'onion') {
+      onionDoneAt = now
+      if (tearsAt) {
+        const t0 = tears[0]
+        offer('chop', 'onion', () => (t0 && blur > 0.2 ? [t0.x + 34, t0.y] : blur > 0.2 || REDUCED ? [view.w / 2, view.h * 0.35] : null), 3800)
+      }
+    }
+  }
+
+  const makeVeg = (id: VegId): VegDef => (id === 'carrot' ? carrot() : id === 'scallion' && more ? more.scallion() : id === 'onion' && more ? more.onion() : cucumber())
+  function nextId(): VegId {
+    while (queue.length) {
+      const id = queue.shift()!
+      if (id === 'cucumber' || id === 'carrot' || more) return id
+    }
+    // shuffled, no repeats in a row; without the chunk, cucumber and carrot alternate
+    const all: VegId[] = more ? ['cucumber', 'carrot', 'scallion', 'onion'] : ['cucumber', 'carrot']
+    const opts = all.filter((v) => v !== lastVeg)
+    return opts[Math.floor(Math.random() * opts.length)]
+  }
+  function setVeg(v: VegDef) {
+    veg = v
+    lastVeg = v.id
+    face = v.x1
+    body = bakeBody(v, R)
+    count = 0
+    ts = []
+    onionChops = 0
+    fresh = 0
+    rollAt = v.id === 'carrot' ? 5 + Math.floor(Math.random() * 11) : 0
+    knife.x = v.x1 - 14
+    knife.e = hoverE()
+    lastChopX = NaN
+    handT = 5
+    yawMemo = { x: NaN, yaw: 0 }
+  }
+  function nextVeg(now: number) {
+    pieces.length = 0
+    baked.length = 0
+    bakedShiftTAt.clear()
+    bakedShift = bakedShiftT = 0
+    restWalk = 34
+    rebakeLayer()
+    // a new clove after the next vegetable
+    if (garlic) garlic = 0
+    setVeg(makeVeg(nextId()))
+    vegNo = done + 1
+    hooks.onCount(vegNo, 0)
+    mode = 'roll'
+    modeAt = now
+    rollX = -(veg.x1 + 40 + view.ox / view.s)
+  }
+  function stepMode(now: number, dt: number) {
+    const el = now - modeAt
+    if (mode === 'wait' && el >= 400 && !pieces.some((p) => p.state === 'fall' || p.state === 'slide')) {
+      finish(now)
+      mode = 'sweep'
+      modeAt = now
+      sweepFrom = face + 6
+      sweepX = 0
+      sound.sweep()
+    } else if (mode === 'sweep') {
+      const u = Math.min(1, el / 500)
+      const far = (view.w - view.ox) / view.s + 60 - veg.x0
+      sweepX = far * u * u * (3 - 2 * u)
+      if (u >= 1) nextVeg(now)
+    } else if (mode === 'roll') {
+      const u = Math.min(1, el / 400)
+      const from = -(veg.x1 + 40 + view.ox / view.s)
+      rollX = from * (1 - u) * (1 - u) * (1 - u)
+      if (u >= 1) {
+        rollX = 0
+        mode = 'cut'
+        sound.roll()
+        reanchor()
+      }
+    }
+    fresh = Math.max(0, fresh - dt)
+    // the carrot slice rolling away
+    if (roller && !roller.gone) {
+      roller.v = Math.min(330, roller.v + 420 * dt)
+      roller.x += roller.v * dt
+      roller.z = Math.max(-42, roller.z - 140 * dt)
+      const sx = view.ox + (roller.p.pivot + roller.x + 0.28 * roller.z) * view.s
+      if (sx > view.w + 60) {
+        roller.gone = true
+        roller.at = now
+      }
+    } else if (roller && roller.gone && now - roller.at >= 600) {
+      roller = null
+      sound.farTick()
+      track('roll_away')
+      hooks.onLine?.('chop_roll', {}, 3400)
+      offer('chop', 'slice', () => [view.ox + (BOARD.x1 - 12) * view.s, view.oy + (YB - 40) * view.s], 3400)
+    }
+    // the onion: blur rises over 4 s from the sixth chop, and clears 6 s after the onion is done
+    if (tearsAt) {
+      const clearing = onionDoneAt && now - onionDoneAt > 6000
+      blur = clearing ? Math.max(0, blur - dt) : Math.min(1, (now - tearsAt) / 4000)
+      for (const d of tears) {
+        if (d.y < view.h * 0.72) {
+          d.y += d.v * dt
+          d.trail += d.v * dt
+        }
+        // clearing: the drops dry up
+        if (clearing) d.r = Math.max(0.5, d.r - 18 * dt)
+      }
+      if (clearing && blur <= 0) {
+        tearsAt = 0
+        onionDoneAt = 0
+        tears = []
+      }
+    }
+  }
+
   function chop(now: number) {
+    if (mode !== 'cut' || smack) return
     if (now - lastChopAt < MIN_GAP) return
     if (face - 1 < stubX()) return
     lastChopAt = now
     // tapping in place steps the knife left by itself: a decent row of 5 mm slices, never thin ones
+    // (the step follows the last slice placed by hand, so a row of taps does not drift thicker)
     if (Math.abs(knife.x - lastChopX) < 1) {
-      knife.x = Math.max(stubX(), knife.x - Math.max(5, lastT) * rand(0.85, 1.15))
+      knife.x = Math.max(stubX(), knife.x - Math.max(5, handT) * rand(0.85, 1.15))
       anchorX = knife.x
       anchorPx = lastPx
-    }
+    } else if (!Number.isNaN(lastChopX)) handT = face - Math.max(stubX(), knife.x)
     knife.phase = 'down'
     knife.from = knife.e
     knife.t0 = now
@@ -482,10 +842,21 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   let armed = false
   const toDesign = (cx: number) => (cx - view.ox) / view.s
   const setKnife = (x: number) => {
+    if (mode !== 'cut' || smack) return
     knife.x = clamp(x, stubX(), face - 1)
+  }
+  /** after the knife moved by itself (the smack, a new vegetable): relative drag goes on from where it is now */
+  reanchor = () => {
+    anchorX = knife.x
+    anchorPx = lastPx
   }
   const onDown = (e: PointerEvent) => {
     if (SHOT) return
+    sound.unlock()
+    if (mode === 'cut' && !smack && !garlic && onGarlic(e.clientX, e.clientY)) {
+      startSmack(performance.now())
+      return
+    }
     if (e.pointerType === 'mouse') {
       setKnife(toDesign(e.clientX))
     } else {
@@ -607,38 +978,89 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     const k = view.s * view.dpr
     c.setTransform(k, 0, 0, k, view.ox * view.dpr, view.oy * view.dpr)
     // the board and everything on it jump 1.5 px on a chop
-    const jy = -1.5 * Math.sin(Math.min(1, jolt) * Math.PI) * (jolt > 0 ? 1 : 0)
+    const jy = -joltAmp * Math.sin(Math.min(1, jolt) * Math.PI) * (jolt > 0 ? 1 : 0)
     c.translate(0, jy)
     if (board) c.drawImage(board.img, board.x, board.y, board.w, board.h)
     for (let i = 0; i < marks.length; i++) drawMark(c, marks[i].x, 0.35 + 0.65 * ((i + 1) / marks.length), marks[i].yaw)
-    drawGarlic(c, BOARD.x1 - 30, BOARD.y0 + 28, 0)
-    const kd: KnifeDraw = { x: knife.x, e: knife.e, flat: knife.flat, yaw: knifeYaw(), juice: veg.juice, near: clamp(1 - knife.e / 60, 0, 1) }
+    drawGarlic(c, GX, GY, garlic)
+    const kd: KnifeDraw = { x: knife.x, e: knife.e, flat: knife.flat, yaw: smack ? 0 : knifeYaw(), juice: veg.juice, near: clamp(1 - knife.e / 60, 0, 1), z: knife.z }
     drawKnifeShadow(c, kd, R)
+    // while the row is swept off or the next vegetable rolls in, the knife is not in the vegetable: it goes on top
+    const away = mode === 'sweep' || mode === 'roll' || !!smack
+    const vx = mode === 'sweep' ? sweepX : mode === 'roll' ? rollX : 0
+    c.save()
+    c.translate(vx, 0)
     bodyShadow(c)
-    const kx = Math.min(knife.x, face)
+    const kx = away ? face : Math.min(knife.x, face)
     bodyPart(c, veg.x0 - 5, kx)
-    if (blade) drawBlade(c, kd, blade)
+    c.restore()
+    if (blade && !away) drawBlade(c, kd, blade)
     for (const p of pieces) if (p.state === 'stuck') drawPiece(c, p, 0.5)
+    c.save()
+    c.translate(vx, 0)
     bodyPart(c, kx, face)
     if (face < veg.x1) {
       const r = veg.r(face)
-      drawFace(c, [face, veg.half ? 0 : veg.axisH(face), 0], [1, 0, 0], [0, 1, 0], r, veg.face(), !!veg.half, 0.6)
+      const ay = veg.half ? 0 : veg.axisH(face)
+      drawFace(c, [face, ay, 0], [1, 0, 0], [0, 1, 0], r, veg.face(), !!veg.half, 0.6 + 0.4 * fresh)
+      if (fresh > 0) beads(c, face, ay, r)
     }
     if (bakeLayer && baked.length) c.drawImage(bakeLayer, LAYER.x + bakedShift, LAYER.y, LAYER.w, LAYER.h)
     for (const p of pieces) if (p.state !== 'stuck') drawPiece(c, p, p.state === 'rest' ? 1 : 0.7)
+    c.restore()
+    if (roller) {
+      const g = geo(roller.p)
+      g.c0 = [g.c0[0] + roller.x, g.c0[1], roller.z]
+      drawSlab(c, g, { band: roller.p.veg.band, face: roller.p.veg.face(), alpha: 1, shadow: 0.8, wet: 0 })
+    }
+    if (blade && away) drawBlade(c, kd, blade)
     drawHandle(c, kd)
     void now
     drawTears()
   }
 
+  /** water beads on a fresh face, for 1 s after the cut */
+  const BEADS: [number, number, number][] = [
+    [0.35, -0.2, 1],
+    [-0.4, 0.3, 0.8],
+    [0.1, 0.55, 0.7],
+    [-0.15, -0.5, 0.6],
+    [0.55, 0.35, 0.55],
+  ]
+  function beads(c: CanvasRenderingContext2D, x: number, ay: number, r: number) {
+    const n = veg.half ? 3 : BEADS.length
+    for (let i = 0; i < n; i++) {
+      const [u, v, s] = BEADS[i]
+      const yy = veg.half ? Math.abs(v) * r * 0.8 + 1 : ay + v * r * 0.8
+      const [px, py] = P(x + 0.3, yy, u * r * 0.8)
+      const rr = 0.55 * s + 0.25
+      c.globalAlpha = Math.min(1, fresh * 1.6)
+      c.fillStyle = 'rgba(40,60,30,0.25)'
+      c.beginPath()
+      c.ellipse(px + 0.15, py + 0.2, rr * 0.5, rr, 0, 0, Math.PI * 2)
+      c.fill()
+      c.fillStyle = 'rgba(255,255,250,0.85)'
+      c.beginPath()
+      c.ellipse(px - 0.1, py - rr * 0.35, rr * 0.22, rr * 0.4, 0, 0, Math.PI * 2)
+      c.fill()
+      c.globalAlpha = 1
+    }
+  }
+
   // ---------- onion: blur and tears ----------
+  let lastFilter = ''
+  let overlayDirty = true
   function drawTears() {
+    const px = REDUCED ? 0 : 3 * blur
+    const filt = px > 0.05 ? `blur(${px.toFixed(1)}px)` : ''
+    if (filt !== lastFilter) canvas.style.filter = lastFilter = filt
+    if ((!tears.length || REDUCED) && !overlayDirty) return
     const o = overlay.getContext('2d')!
     o.setTransform(1, 0, 0, 1, 0, 0)
     o.clearRect(0, 0, overlay.width, overlay.height)
-    const px = REDUCED ? 0 : 3 * blur
-    canvas.style.filter = px > 0.05 ? `blur(${px.toFixed(2)}px)` : ''
+    overlayDirty = false
     if (!tears.length || REDUCED) return
+    overlayDirty = true
     const k = view.dpr
     for (const d of tears) {
       const x = d.x * k
@@ -740,6 +1162,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     if (!frozen) {
       stepKnife(now)
       stepPieces(dt)
+      stepMode(now, dt)
       jolt = Math.max(0, jolt - dt / 0.08)
     }
     render(now)
@@ -757,12 +1180,6 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     cut(stick)
     sim(gap)
   }
-  const setVeg = (v: VegDef) => {
-    veg = v
-    face = v.x1
-    body = bakeBody(v, R)
-    knife.e = hoverE()
-  }
   async function runShot(name: string) {
     if (name === 'fresh') {
       knife.x = veg.x1 - 16
@@ -772,9 +1189,50 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       sim(2500)
       knife.x = face - 7
       knife.e = hoverE()
-    } else if (name === 'full' || name === 'full2') {
-      // dev: a whole vegetable, to check where the row ends
-      const tt = name === 'full' ? 3 : 2
+    } else if (name === 'smack') {
+      startSmack(-300)
+      stepKnife(0)
+    } else if (name === 'sweep') {
+      while (face - 3 >= stubX()) cutT(3 + rand(-0.3, 0.3), 110, false)
+      sim(2500)
+      mode = 'sweep'
+      modeAt = -200
+      sweepFrom = face + 6
+      const far = (view.w - view.ox) / view.s + 60 - veg.x0
+      sweepX = far * 0.4 * 0.4 * (3 - 0.8)
+      stepKnife(0)
+    } else if (name === 'carrot') {
+      setVeg(carrot())
+      for (let i = 0; i < 30; i++) cutT(3 + rand(-0.4, 0.4), 110, false)
+      sim(2500)
+      knife.x = face - 4
+      knife.e = hoverE()
+    } else if (name === 'scallion') {
+      more = await loadMore()
+      setVeg(more.scallion())
+      vegNo = 3
+      for (let i = 0; i < 30; i++) cutT(3 + rand(-0.4, 0.4), 110, false)
+      sim(2500)
+      knife.x = face - 4
+      knife.e = hoverE()
+    } else if (name === 'og') {
+      // the 1200 x 630 share picture: the row on the right, the name on the left (App draws the text)
+      view.s = view.h / 300
+      view.oy = view.h / 2 - 296 * view.s
+      view.ox = view.w - (DESIGN_W + 6) * view.s
+      R = view.s * view.dpr
+      shadowScale.k = R
+      bg = bakeBackground(view)
+      board = bakeBoard(R)
+      body = bakeBody(veg, R)
+      rebakeLayer()
+      for (let i = 0; i < 44; i++) cutT(3 + rand(-0.35, 0.35), 110, false)
+      sim(2500)
+      knife.x = face - 7
+      knife.e = hoverE()
+    } else if (name === 'full' || name === 'full2' || name === 'card') {
+      // a whole vegetable, to check where the row ends (card: then the certificate, drawn by App)
+      const tt = name === 'full2' ? 2 : 3
       while (face - tt >= stubX()) cutT(tt + rand(-0.3, 0.3), 110, false)
       sim(2500)
       knife.x = face - 1
@@ -814,6 +1272,11 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
         { x: W * 0.77, y: H * 0.64, v: 0, r: 17, trail: H * 0.3 },
       ]
     }
+    if (name === 'card') {
+      const { m, g } = gradeOf(ts)
+      const data = { veg: VEG_NO[veg.id], n: count, mean: Math.round(m * 10), grade: g }
+      live.data = () => data
+    }
     knife.phase = name === 'hit' ? 'hold' : 'idle'
     knife.t0 = 1e12
     stepPieces(0)
@@ -825,16 +1288,32 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     requestAnimationFrame(() => requestAnimationFrame(() => hooks.onReady()))
   }
 
-  if (import.meta.env.DEV) (window as unknown as { __chop: unknown }).__chop = { pieces, baked, get: () => ({ face, bakedShift, bakedShiftT }) }
+  if (import.meta.env.DEV) (window as unknown as { __chop: unknown }).__chop = { pieces, baked, next: () => ((lastVeg = nextId()), lastVeg), get: () => ({ knife: { ...knife }, count, roller: !!roller, face, bakedShift, bakedShiftT, view, mode, veg: veg.id, stub: stubX(), blur, garlic: [view.ox + GX * view.s, view.oy + GY * view.s] }) }
   if (SHOT) void runShot(SHOT)
   else {
+    queue.push('carrot', 'scallion', 'onion')
+    if (rival) {
+      // a challenge starts on the sender's vegetable, then the usual order without it
+      const id = VEG_OF[rival.veg - 1]
+      queue.length = 0
+      for (const v of ['cucumber', 'carrot', 'scallion', 'onion'] as VegId[]) if (v !== id) queue.push(v)
+      if (id === 'carrot') setVeg(carrot())
+      else if (id !== 'cucumber')
+        loadMore().then(
+          (m) => {
+            more = m
+            if (!count && !done && mode === 'cut' && !smack) {
+              setVeg(makeVeg(id))
+              reanchor()
+            }
+          },
+          () => {},
+        )
+      hooks.onLine?.('chop_rival', { v: rival.veg, n: rival.n }, 5200)
+    }
     hooks.onCount(vegNo, count)
     hooks.onReady()
   }
-  // keep the knife idle position updated when not chopping
-  void carrot
-  void lastT
-  void (null as unknown as VegId)
 
   return {
     dispose() {
