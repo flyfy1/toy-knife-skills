@@ -182,10 +182,15 @@ export function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: 
   c.closePath()
 }
 
-/** Screen direction of a knife mark (the blade edge lies along world z). */
+/** The blade's drawn yaw (knife.ts YAW): marks run along its edge. */
+const MY = Math.sin((18 * Math.PI) / 180)
+const MC = Math.cos((18 * Math.PI) / 180)
+/** Screen direction of a knife mark (along the blade edge). */
 export const MARK_DIR = (() => {
-  const l = Math.hypot(KX, SZ)
-  return [KX / l, -SZ / l] as const
+  const dx = MY + KX * MC
+  const dy = -SZ * MC
+  const l = Math.hypot(dx, dy)
+  return [dx / l, dy / l] as const
 })()
 
 /** End-grain bamboo board with its old knife marks, juice groove and wet patch (design space sprite). */
@@ -393,10 +398,10 @@ export function bakeBoard(R: number): Sprite {
 export function drawMark(c: CanvasRenderingContext2D, x: number, a: number) {
   const z0 = -120
   const z1 = 140
-  const p0x = x + KX * z0
-  const p0y = YB - SZ * z0
-  const p1x = x + KX * z1
-  const p1y = YB - SZ * z1
+  const p0x = x + (MY + KX * MC) * z0
+  const p0y = YB - SZ * MC * z0
+  const p1x = x + (MY + KX * MC) * z1
+  const p1y = YB - SZ * MC * z1
   c.strokeStyle = `rgba(255,242,220,${0.16 * a})`
   c.lineWidth = 0.9
   c.beginPath()

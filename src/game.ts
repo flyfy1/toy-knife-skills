@@ -101,6 +101,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   let lastChopAt = -1e9
   let more: Awaited<ReturnType<Loader>> | null = null
   let blur = 0 // onion, 0..1 (3 px)
+  let restWalk = 34
   let tears: { x: number; y: number; v: number; r: number; trail: number }[] = []
 
   const { stage, dispose: disposeCanvas } = setupCanvas(canvas, (s) => {
@@ -207,7 +208,10 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
         for (const [x, y] of qc) m = Math.min(m, x - Math.max(0, y) * ta)
         return m
       }
-      const rest = (34 + rand(-6, 6)) * DEG
+      // rest angles wander smoothly (34 +- 6): a slice leaning much more than the last would sit on its top
+      // corner and push the row far; leaning a little less opens a gap that shows the faces
+      restWalk = clamp(restWalk + (34 - restWalk) * 0.2 + rand(-1.7, 1.1), 28, 40)
+      const rest = restWalk * DEG
       if (gm(89 * DEG) >= p.pivot) p.target = 90 * DEG
       else if (p.chunk || gm(rest) >= p.pivot) {
         // there is room: it falls further, until it meets the piece before
@@ -228,7 +232,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       // a chunk lies down and rolls on a little, stopping at x 366 at the latest or at the next piece
       let room = 366 - p.h0 - p.pivot
       if (q) for (const [x, y] of corners(q, q.pivotT, q.target)) if (y < p.t + 1) room = Math.min(room, x - p.pivot - p.h0 - 1)
-      p.slideTo = p.pivot + clamp(rand(0, 22), 0, Math.max(0, room))
+      p.slideTo = p.pivot + clamp(rand(10, 24), 0, Math.max(0, room))
     }
   }
 
@@ -736,6 +740,13 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       sim(2500)
       knife.x = face - 7
       knife.e = hoverE()
+    } else if (name === 'full' || name === 'full2') {
+      // dev: a whole vegetable, to check where the row ends
+      const tt = name === 'full' ? 3 : 2
+      while (face - tt >= stubX()) cutT(tt + rand(-0.3, 0.3), 110, false)
+      sim(2500)
+      knife.x = face - 1
+      knife.e = hoverE()
     } else if (name === 'hit') {
       for (let i = 0; i < 16; i++) cutT(4 + rand(-0.5, 0.5), 120, false)
       sim(2500)
@@ -747,8 +758,8 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       p.av = 2
       p.wet = 1
     } else if (name === 'mixed') {
-      cutT(28, 700)
       cutT(26, 700)
+      cutT(27, 700)
       for (let i = 0; i < 10; i++) cutT(rand(5, 6.5), 120, false)
       for (let i = 0; i < 9; i++) cutT(rand(1.4, 2), 120, false)
       cutT(1.8, 120, true)
