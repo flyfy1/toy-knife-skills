@@ -4,7 +4,7 @@ import { MoreMenu, pillClass } from './components/MoreMenu'
 import { Hint } from './components/Hint'
 import { applyMeta, t, tx } from './i18n'
 import { startAnalytics, track } from './analytics'
-import { live, trackLanding } from './share'
+import { arrive, live, trackLanding } from './share'
 import { startGame } from './game'
 
 const Q = new URLSearchParams(location.search)
@@ -28,6 +28,8 @@ export default function App() {
     if (!SHOT) {
       startAnalytics('chop')
       trackLanding()
+      // a portal visit (roll's empty filling bowl): a tag under the counter pill (top-16 clears it), on the board's paper
+      arrive('chop', ['top-16', 'bg-[#FFFBF0] text-[#2E2418] font-medium'])
     }
     const g = startGame(
       ref.current!,
