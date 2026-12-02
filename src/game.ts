@@ -155,6 +155,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   let joltAmp = 1.5
   /** the last slice placed by hand (mm): what tapping in place repeats */
   let handT = 5
+  let pinned = false
   let lastChopX = NaN
   let lastChopAt = -1e9
   let more: Awaited<ReturnType<Loader>> | null = null
@@ -735,6 +736,8 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     knife.e = hoverE()
     lastChopX = NaN
     handT = 5
+    pinned = false
+    knife.phase = 'idle'
     yawMemo = { x: NaN, yaw: 0 }
   }
   function nextVeg(now: number) {
@@ -823,7 +826,8 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     lastChopAt = now
     // tapping in place steps the knife left by itself: a decent row of 5 mm slices, never thin ones
     // (the step follows the last slice placed by hand, so a row of taps does not drift thicker)
-    if (Math.abs(knife.x - lastChopX) < 1) {
+    if (Math.abs(knife.x - lastChopX) < 1 || pinned) {
+      pinned = false
       knife.x = Math.max(stubX(), knife.x - Math.max(5, handT) * rand(0.85, 1.15))
       anchorX = knife.x
       anchorPx = lastPx
@@ -843,6 +847,8 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   const toDesign = (cx: number) => (cx - view.ox) / view.s
   const setKnife = (x: number) => {
     if (mode !== 'cut' || smack) return
+    // pushed against the cut face (the finger or mouse is past it): a chop there counts as a tap in place
+    pinned = x > face - 1
     knife.x = clamp(x, stubX(), face - 1)
   }
   /** after the knife moved by itself (the smack, a new vegetable): relative drag goes on from where it is now */
