@@ -7,9 +7,9 @@ const cap = (d: number, c: number) => (d <= 0 ? 0 : d >= c ? 1 : Math.sqrt(1 - (
 // ---------------------------------------------------------------- onion: a peeled half, flat side down
 
 export function onion(): VegDef {
-  const x0 = 140
-  const x1 = 290
-  const R = 40
+  const x0 = 92
+  const x1 = 212
+  const R = 36
   const nz = noise1(61)
   const r = (x: number) => {
     if (x < x0 || x > x1) return 0
@@ -92,8 +92,8 @@ function onionFace(): HTMLCanvasElement {
 // ---------------------------------------------------------------- scallion: thin, hollow, white turning green
 
 export function scallion(): VegDef {
-  const x0 = 50
-  const x1 = 290
+  const x0 = 12
+  const x1 = 212
   const r = (x: number) => (x < x0 || x > x1 ? 0 : 7 * cap(x - x0, 2) * cap(x1 - x, 3))
   return {
     id: 'scallion',

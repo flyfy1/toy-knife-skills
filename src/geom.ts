@@ -2,8 +2,12 @@
 // World: x along the board (right), y up, z away from the viewer. The camera looks from the front right and above,
 // orthographic: X = x + KX z, Y = YB - CY y - SZ z. A cut face (a circle in the y-z plane) is a 10 x 36 ellipse.
 
-export const DESIGN_W = 390
-export const DESIGN_H = 844
+// Design space in mm. A phone (390 x 844) shows 294 x 634 mm, so 1 mm = 1.33 px: the board nearly fills the width
+// and the vegetable is the hero (lead's gate, 2026-12-02).
+export const DESIGN_W = 294
+export const DESIGN_H = 634
+/** Bottom of the tile strip on the wall. */
+export const WALL = 78
 
 export const KX = 0.28
 export const ELEV = (55 * Math.PI) / 180
@@ -11,11 +15,11 @@ export const CY = Math.cos(ELEV)
 export const SZ = Math.sin(ELEV)
 
 /** Screen y of the vegetable axis (cucumber, radius 18). */
-export const AXIS_Y = 452
+export const AXIS_Y = 306
 /** Screen y of the board surface under the vegetable axis (z = 0). */
 export const YB = AXIS_Y + 18 * CY
 
-export const BOARD = { x0: 16, x1: 374, y0: 330, y1: 570, thick: 15 }
+export const BOARD = { x0: 2, x1: 292, y0: 172, y1: 458, thick: 12 }
 
 export type V3 = [number, number, number]
 

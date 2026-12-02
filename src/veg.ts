@@ -113,8 +113,8 @@ const CU_PALE: RGB = [104, 146, 72]
 const CU_DARK: RGB = [24, 66, 26]
 
 export function cucumber(): VegDef {
-  const x0 = 40
-  const x1 = 290
+  const x0 = 12
+  const x1 = 212
   const nz = noise1(11)
   const nz2 = noise1(12)
   const hr = rng(5)
@@ -278,8 +278,8 @@ export function cucumberFace(): HTMLCanvasElement {
 const CA_SKIN = hex('#E8772A')
 
 export function carrot(): VegDef {
-  const x0 = 80
-  const x1 = 290
+  const x0 = 42
+  const x1 = 212
   const nz = noise1(31)
   const r = (x: number) => {
     if (x < x0 || x > x1) return 0

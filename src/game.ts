@@ -2,7 +2,7 @@
 // every chop cuts a slice whose thickness is the distance moved (1 px = 1 mm), and the slice falls over onto the last.
 import { type View, bakeBackground, bakeBoard, drawGarlic, drawMark } from './backdrop'
 import { BOARD, CY, DESIGN_H, DESIGN_W, type Sprite, type V3, YB, clamp, makeCanvas } from './geom'
-import { type KnifeDraw, bakeBlade, drawBlade, drawHandle, drawKnifeShadow } from './knife'
+import { type KnifeDraw, bakeBlade, drawBlade, drawHandle, drawKnifeShadow, leftmostX } from './knife'
 import { drawFace, drawSlab, sectionEnds, shadowScale, type SlabGeo } from './slab'
 import { type VegDef, type VegId, bakeBody, carrot, cucumber } from './veg'
 import { setupCanvas, runLoop } from './engine/juice'
@@ -26,6 +26,16 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a)
 const DEG = Math.PI / 180
 
 const REDUCED = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+/** Canvas 2D filters (not in every Safari): feature-detected by setting one and reading it back. */
+const CAN_FILTER = (() => {
+  try {
+    const x = document.createElement('canvas').getContext('2d')!
+    x.filter = 'blur(1px)'
+    return x.filter === 'blur(1px)'
+  } catch {
+    return false
+  }
+})()
 
 /** Knife timing (ms). */
 const T_DOWN = 45
@@ -80,7 +90,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   let blade: HTMLCanvasElement | null = null
   let body: Sprite | null = null
   let bakeLayer: HTMLCanvasElement | null = null
-  const LAYER = { x: 0, y: 300, w: 760, h: 300 }
+  const LAYER = { x: -40, y: BOARD.y0 - 40, w: 420, h: BOARD.y1 - BOARD.y0 + 80 }
   let R = 2
 
   // ---------- state ----------
@@ -94,7 +104,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   let bakedShift = 0
   let bakedShiftT = 0
   const bakedShiftTAt = new Map<Piece, number>()
-  const marks: { x: number; a: number }[] = []
+  const marks: { x: number; a: number; yaw: number }[] = []
   let jolt = 0
   let lastT = 5
   let lastChopX = NaN
@@ -110,9 +120,9 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     view.dpr = s.dpr
     if (s.w > s.h * 1.1) {
       // desktop: frame the board, centred, bigger
-      view.s = Math.min(s.w / 430, s.h / 600)
+      view.s = Math.min(s.w / (DESIGN_W + 60), s.h / 470)
       view.ox = (s.w - DESIGN_W * view.s) / 2
-      view.oy = s.h / 2 - 425 * view.s
+      view.oy = s.h / 2 - 245 * view.s
     } else {
       view.s = Math.min(s.w / DESIGN_W, s.h / DESIGN_H)
       view.ox = (s.w - DESIGN_W * view.s) / 2
@@ -133,6 +143,21 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   blade = bakeBlade(document.documentElement.lang.startsWith('zh') || navigator.language.startsWith('zh') ? 'zh' : 'en')
 
   const stubX = () => veg.x0 + STUB
+  /** Near the left end the whole knife turns (just as much as needed, judged at the hover height) so the blade
+   *  and the handle stay on screen. */
+  let yawMemo = { x: NaN, yaw: 0 }
+  const knifeYaw = () => {
+    if (knife.x === yawMemo.x) return yawMemo.yaw
+    const left = -view.ox / view.s + 3
+    let yaw = 0
+    const k: KnifeDraw = { x: knife.x, e: 110, flat: 0, yaw: 0, juice: veg.juice, near: 0 }
+    while (yaw > -0.6 && leftmostX(k) < left) {
+      yaw -= 0.01
+      k.yaw = yaw
+    }
+    yawMemo = { x: knife.x, yaw }
+    return yaw
+  }
   const hoverE = () => {
     let top = 0
     for (let x = veg.x0; x <= veg.x1; x += 2) top = Math.max(top, CY * veg.axisH(x) + veg.r(x))
@@ -213,9 +238,12 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       restWalk = clamp(restWalk + (34 - restWalk) * 0.2 + rand(-1.7, 1.1), 28, 40)
       const rest = restWalk * DEG
       if (gm(89 * DEG) >= p.pivot) p.target = 90 * DEG
-      else if (p.chunk || gm(rest) >= p.pivot) {
+      else if (p.chunk) {
+        // a chunk does not lean: with no room to lie down it stays standing (the row makes room when it lands)
+        p.target = 0
+      } else if (gm(rest) >= p.pivot) {
         // there is room: it falls further, until it meets the piece before
-        let lo = p.chunk ? 0 : rest
+        let lo = rest
         let hi = 89 * DEG
         for (let i = 0; i < 22; i++) {
           const m = (lo + hi) / 2
@@ -229,8 +257,8 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       }
     }
     if (p.chunk && p.target >= 89 * DEG) {
-      // a chunk lies down and rolls on a little, stopping at x 366 at the latest or at the next piece
-      let room = 366 - p.h0 - p.pivot
+      // a chunk lies down and rolls on a little, stopping short of the board's edge or at the next piece
+      let room = BOARD.x1 - 8 - p.h0 - p.pivot
       if (q) for (const [x, y] of corners(q, q.pivotT, q.target)) if (y < p.t + 1) room = Math.min(room, x - p.pivot - p.h0 - 1)
       p.slideTo = p.pivot + clamp(rand(10, 24), 0, Math.max(0, room))
     }
@@ -342,7 +370,7 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     chops++
     lastT = t
     lastChopX = x
-    marks.push({ x, a: 1 })
+    marks.push({ x, a: 1, yaw: knifeYaw() })
     if (marks.length > 60) marks.shift()
     jolt = 1
     for (const q of pieces) if (q.state === 'rest') q.hop = 1
@@ -582,9 +610,9 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     const jy = -1.5 * Math.sin(Math.min(1, jolt) * Math.PI) * (jolt > 0 ? 1 : 0)
     c.translate(0, jy)
     if (board) c.drawImage(board.img, board.x, board.y, board.w, board.h)
-    for (let i = 0; i < marks.length; i++) drawMark(c, marks[i].x, 0.35 + 0.65 * ((i + 1) / marks.length))
-    drawGarlic(c, 344, 364, 0)
-    const kd: KnifeDraw = { x: knife.x, e: knife.e, flat: knife.flat, juice: veg.juice, near: clamp(1 - knife.e / 60, 0, 1) }
+    for (let i = 0; i < marks.length; i++) drawMark(c, marks[i].x, 0.35 + 0.65 * ((i + 1) / marks.length), marks[i].yaw)
+    drawGarlic(c, BOARD.x1 - 30, BOARD.y0 + 28, 0)
+    const kd: KnifeDraw = { x: knife.x, e: knife.e, flat: knife.flat, yaw: knifeYaw(), juice: veg.juice, near: clamp(1 - knife.e / 60, 0, 1) }
     drawKnifeShadow(c, kd, R)
     bodyShadow(c)
     const kx = Math.min(knife.x, face)
@@ -628,11 +656,15 @@ export function startGame(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
       for (let f = 0; f <= 1; f += 0.1) o.lineTo(x + tw * (0.3 + 0.7 * (1 - f)) + wob(f), y - ry * 0.6 - tl * f)
       o.closePath()
       o.clip()
-      o.globalAlpha = 0.85
-      o.filter = `blur(${(2.2 * k).toFixed(1)}px)`
-      o.drawImage(canvas, x - tw * 2, y - ry - tl, tw * 4, tl + ry, x - tw * 2 + 1.2 * k, y - ry - tl, tw * 3.6, tl + ry)
-      o.filter = 'none'
-      o.globalAlpha = 1
+      if (CAN_FILTER) {
+        // the bent picture is taken from the sharp canvas, so it needs blurring to sit in the blurred scene;
+        // without canvas filters the trail is just the sheen and the lit edge
+        o.globalAlpha = 0.85
+        o.filter = `blur(${(2.2 * k).toFixed(1)}px)`
+        o.drawImage(canvas, x - tw * 2, y - ry - tl, tw * 4, tl + ry, x - tw * 2 + 1.2 * k, y - ry - tl, tw * 3.6, tl + ry)
+        o.filter = 'none'
+        o.globalAlpha = 1
+      }
       const tg = o.createLinearGradient(0, y - ry - tl, 0, y)
       tg.addColorStop(0, 'rgba(255,255,255,0)')
       tg.addColorStop(1, 'rgba(255,255,255,0.14)')

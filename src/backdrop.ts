@@ -1,6 +1,6 @@
 // The kitchen at night: white tile, a speckled stone counter a little out of focus, one warm under-cabinet light
 // from above left, and an end-grain bamboo board with years of knife marks.
-import { BOARD, CY, KX, SZ, YB, type Sprite, makeCanvas, rng } from './geom'
+import { BOARD, CY, KX, SZ, WALL, YB, type Sprite, makeCanvas, rng } from './geom'
 
 export interface View {
   /** design px -> css px */
@@ -24,7 +24,6 @@ export function bakeBackground(v: View): HTMLCanvasElement {
   const x1 = (v.w - v.ox) / v.s + 2
   const y0 = -v.oy / v.s - 2
   const y1 = (v.h - v.oy) / v.s + 2
-  const WALL = 200
   const r = rng(31)
 
   // --- counter: speckled grey stone, drawn small then scaled up and softened so it sits a little out of focus ---
@@ -66,17 +65,17 @@ export function bakeBackground(v: View): HTMLCanvasElement {
     c.drawImage(soft, x0, WALL, x1 - x0, y1 - WALL)
     c.filter = 'none'
     // the counter recedes: a slight sheen toward the wall
-    const sh = c.createLinearGradient(0, WALL, 0, WALL + 140)
+    const sh = c.createLinearGradient(0, WALL, 0, WALL + 70)
     sh.addColorStop(0, 'rgba(255,236,200,0.22)')
     sh.addColorStop(1, 'rgba(255,236,200,0)')
     c.fillStyle = sh
-    c.fillRect(x0, WALL, x1 - x0, 140)
+    c.fillRect(x0, WALL, x1 - x0, 70)
     // the front edge of the counter is far below the board, in the dark
-    const fall = c.createLinearGradient(0, 560, 0, Math.max(y1, 860))
+    const fall = c.createLinearGradient(0, BOARD.y1 - 10, 0, Math.max(y1, 660))
     fall.addColorStop(0, 'rgba(20,12,6,0)')
     fall.addColorStop(1, 'rgba(20,12,6,0.55)')
     c.fillStyle = fall
-    c.fillRect(x0, 560, x1 - x0, Math.max(y1, 860) - 560)
+    c.fillRect(x0, BOARD.y1 - 10, x1 - x0, Math.max(y1, 660) - BOARD.y1 + 10)
   }
 
   // --- the wall: white subway tile ---
@@ -113,7 +112,7 @@ export function bakeBackground(v: View): HTMLCanvasElement {
       }
     }
     // the light's reflection, stretched down the glossy tile
-    const refl = c.createRadialGradient(70, 40, 2, 70, 60, 120)
+    const refl = c.createRadialGradient(50, 10, 2, 50, 30, 90)
     refl.addColorStop(0, 'rgba(255,246,222,0.75)')
     refl.addColorStop(0.3, 'rgba(255,238,205,0.25)')
     refl.addColorStop(1, 'rgba(255,238,205,0)')
@@ -138,7 +137,7 @@ export function bakeBackground(v: View): HTMLCanvasElement {
   // --- the light: one warm pool from above left, the rest of the kitchen dark ---
   {
     c.globalCompositeOperation = 'multiply'
-    const dark = c.createRadialGradient(80, 120, 40, 140, 260, 760)
+    const dark = c.createRadialGradient(50, 40, 30, 110, 190, 560)
     dark.addColorStop(0, 'rgb(255,250,238)')
     dark.addColorStop(0.45, 'rgb(214,192,160)')
     dark.addColorStop(1, 'rgb(70,52,38)')
@@ -182,16 +181,13 @@ export function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: 
   c.closePath()
 }
 
-/** The blade's drawn yaw (knife.ts YAW): marks run along its edge. */
-const MY = Math.sin((18 * Math.PI) / 180)
-const MC = Math.cos((18 * Math.PI) / 180)
-/** Screen direction of a knife mark (along the blade edge). */
-export const MARK_DIR = (() => {
-  const dx = MY + KX * MC
-  const dy = -SZ * MC
+/** Screen direction of a knife mark: along the blade edge, (sin yaw, 0, cos yaw) on the board. */
+export function markDir(yaw: number): [number, number] {
+  const dx = Math.sin(yaw) + KX * Math.cos(yaw)
+  const dy = -SZ * Math.cos(yaw)
   const l = Math.hypot(dx, dy)
-  return [dx / l, dy / l] as const
-})()
+  return [dx / l, dy / l]
+}
 
 /** End-grain bamboo board with its old knife marks, juice groove and wet patch (design space sprite). */
 export function bakeBoard(R: number): Sprite {
@@ -273,10 +269,11 @@ export function bakeBoard(R: number): Sprite {
   }
 
   // old knife marks, all running one way (along the edge of a blade that cuts across)
-  const [mx, my] = MARK_DIR
   for (let i = 0; i < 520; i++) {
+    // the knife is square to the vegetable, turned a little when it works near the left end
+    const [mx, my] = markDir(r() < 0.7 ? 0 : -r() * 0.42)
     // concentrated where the cutting happens
-    const cx = 40 + Math.pow(r(), 0.8) * 300 + (r() - 0.5) * 40
+    const cx = bx + 18 + Math.pow(r(), 0.8) * (bw - 30) + (r() - 0.5) * 30
     const cy = by + 16 + r() * (bh - 32)
     const len = 14 + r() * r() * 120
     const a = 0.05 + r() * 0.11
@@ -311,21 +308,21 @@ export function bakeBoard(R: number): Sprite {
   {
     c.save()
     c.globalCompositeOperation = 'multiply'
-    c.translate(175, YB + 4)
-    c.scale(1, 0.3)
-    const g = c.createRadialGradient(0, 0, 10, 0, 0, 175)
+    c.translate(130, YB + 4)
+    c.scale(1, 0.32)
+    const g = c.createRadialGradient(0, 0, 8, 0, 0, 140)
     g.addColorStop(0, 'rgba(150,104,62,0.55)')
     g.addColorStop(0.6, 'rgba(170,124,80,0.30)')
     g.addColorStop(1, 'rgba(200,160,110,0)')
     c.fillStyle = g
     c.beginPath()
-    c.arc(0, 0, 175, 0, Math.PI * 2)
+    c.arc(0, 0, 140, 0, Math.PI * 2)
     c.fill()
     c.restore()
     // tiny water drops, some dried, some wet
     c.save()
     for (let i = 0; i < 40; i++) {
-      const dx = 70 + r() * 290
+      const dx = 24 + r() * 240
       const dy = YB - 30 + r() * 60
       const s = 0.6 + r() * 1.6
       c.fillStyle = 'rgba(90,58,26,0.18)'
@@ -395,24 +392,27 @@ export function bakeBoard(R: number): Sprite {
 }
 
 /** A fresh knife mark at x (world), drawn live: pale cut fibres and a hairline. */
-export function drawMark(c: CanvasRenderingContext2D, x: number, a: number) {
-  const z0 = -120
-  const z1 = 140
-  const p0x = x + (MY + KX * MC) * z0
-  const p0y = YB - SZ * MC * z0
-  const p1x = x + (MY + KX * MC) * z1
-  const p1y = YB - SZ * MC * z1
+export function drawMark(c: CanvasRenderingContext2D, x: number, a: number, yaw: number) {
+  // the blade's edge on the board: along (sin yaw, 0, cos yaw), only where the blade is (z -70 .. 110)
+  const sy = Math.sin(yaw)
+  const cy = Math.cos(yaw)
+  const z0 = Math.max(-70, (YB - (BOARD.y1 - 8)) / (SZ * cy))
+  const z1 = Math.min(110, (YB - (BOARD.y0 + 8)) / (SZ * cy))
+  const p0x = x + (sy + KX * cy) * z0
+  const p0y = YB - SZ * cy * z0
+  const p1x = x + (sy + KX * cy) * z1
+  const p1y = YB - SZ * cy * z1
   c.strokeStyle = `rgba(255,242,220,${0.16 * a})`
   c.lineWidth = 0.9
   c.beginPath()
-  c.moveTo(p0x, Math.min(p0y, BOARD.y1 - 6))
-  c.lineTo(p1x, Math.max(p1y, BOARD.y0 + 6))
+  c.moveTo(p0x, p0y)
+  c.lineTo(p1x, p1y)
   c.stroke()
   c.strokeStyle = `rgba(80,46,14,${0.14 * a})`
   c.lineWidth = 0.4
   c.beginPath()
-  c.moveTo(p0x + 0.6, Math.min(p0y, BOARD.y1 - 6))
-  c.lineTo(p1x + 0.6, Math.max(p1y, BOARD.y0 + 6))
+  c.moveTo(p0x + 0.6, p0y)
+  c.lineTo(p1x + 0.6, p1y)
   c.stroke()
 }
 
